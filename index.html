@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Mapper guide</title>
+<style>
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:light-dark(#f3ead6,#1a1410);color:light-dark(#2a1d14,#eee3cf);font:17px/1.6 system-ui,sans-serif}
+form{width:100%;max-width:400px;background:light-dark(#fbf6ea,#241c16);border:1px solid light-dark(#dccbab,#3b2f25);border-top:4px solid light-dark(#9a6f1f,#d7a845);border-radius:10px;padding:28px}
+h1{font:800 30px/1.1 Georgia,serif;margin:0 0 10px}p{margin:0 0 18px}
+label{display:block;font-weight:700}
+input[type=password]{width:100%;font:inherit;padding:10px 12px;margin:4px 0 14px;border:1px solid light-dark(#9d8767,#7a6650);border-radius:6px;background:light-dark(#fff,#15100c);color:inherit}
+.keep{display:flex;gap:10px;align-items:center;font-weight:400;min-height:44px}.keep input{width:18px;height:18px}
+button{width:100%;min-height:46px;margin-top:10px;font:700 17px system-ui,sans-serif;border:0;border-radius:6px;background:#a1241b;color:#fff;cursor:pointer}
+button:disabled{opacity:.6;cursor:default}
+:focus-visible{outline:3px solid light-dark(#9a6f1f,#d7a845);outline-offset:2px}
+#msg{margin:14px 0 0;color:light-dark(#a1241b,#f08a7e)}#msg:empty{display:none}
+</style>
+</head>
+<body>
+<form id="f" hidden>
+  <h1>Mapper guide</h1>
+  <p>This guide is for the mapping team. Ask a Senior Mapper for the password.</p>
+  <label for="pw">Password</label>
+  <input id="pw" type="password" autocomplete="current-password" required>
+  <label class="keep"><input id="keep" type="checkbox" checked> Remember on this device</label>
+  <button id="go">Open the guide</button>
+  <p id="msg" role="alert"></p>
+</form>
+<noscript>This guide needs JavaScript to open.</noscript>
+<script>
+(async () => {
+  const KEEP = "kcd-mapper-guide:key";
+  const $ = (id) => document.getElementById(id);
+  const enc = new TextEncoder();
+  const un64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const say = (t) => { $("f").hidden = false; $("msg").textContent = t; };
+  const saved = { get() { try { return localStorage.getItem(KEEP); } catch { return null; } }, set(v) { try { v ? localStorage.setItem(KEEP, v) : localStorage.removeItem(KEEP); } catch { /* no storage: ask next time */ } } };
+  const open = async (key, name, u8) => new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: u8.subarray(0, 12), additionalData: enc.encode(name) }, key, u8.subarray(12)));
+
+  let g;
+  try {
+    const r = await fetch("guide.json", { cache: "no-cache" });
+    if (r.status === 404) { say("The guide is not here yet. Try again later."); $("go").disabled = true; return; }
+    if (!r.ok) throw new Error(r.status);
+    g = await r.json();
+  } catch { say("The guide could not be loaded. Check your connection and reload the page."); $("go").disabled = true; return; }
+  const sealed = un64(g.data);
+
+  const show = async (key) => {
+    const b = JSON.parse(new TextDecoder().decode(await open(key, "guide", sealed))); // throws on a wrong password
+    window.guideMedia = {
+      has: (id) => Object.hasOwn(b.media, id),
+      async url(id) {
+        const m = b.media[id];
+        const r = await fetch(`media/${m.file}`);
+        if (!r.ok) throw new Error(r.status);
+        return URL.createObjectURL(new Blob([await open(key, m.file, new Uint8Array(await r.arrayBuffer()))], { type: m.type }));
+      },
+    };
+    const d = new DOMParser().parseFromString(b.html, "text/html");
+    d.querySelectorAll('script, link[href="style.css"]').forEach((n) => n.remove());
+    const css = document.createElement("style"); css.textContent = b.css;
+    const noindex = document.querySelector('meta[name="robots"]');
+    document.head.replaceChildren(...d.head.childNodes, noindex, css);
+    document.body.replaceChildren(...d.body.childNodes);
+    const js = document.createElement("script"); js.textContent = b.js;
+    document.body.append(js);
+    if (location.hash) setTimeout(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ behavior: "instant" }), 100);
+  };
+
+  const old = saved.get();
+  if (old) {
+    try { await show(await crypto.subtle.importKey("raw", un64(old), "AES-GCM", true, ["decrypt"])); return; }
+    catch { saved.set(null); say("The password has changed. Ask a Senior Mapper for the new one."); }
+  }
+  $("f").hidden = false; $("pw").focus();
+  $("f").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    $("msg").textContent = ""; $("go").disabled = true; $("go").textContent = "Opening...";
+    const keep = $("keep").checked;
+    try {
+      const base = await crypto.subtle.importKey("raw", enc.encode($("pw").value.normalize("NFC")), "PBKDF2", false, ["deriveKey"]);
+      const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: un64(g.salt), iterations: g.iterations }, base, { name: "AES-GCM", length: 256 }, true, ["decrypt"]);
+      const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key));
+      await show(key);
+      if (keep) saved.set(btoa(String.fromCharCode(...raw)));
+    } catch {
+      if (!$("f")) return;
+      $("go").disabled = false; $("go").textContent = "Open the guide";
+      say("That password is not right. Check it and try again."); $("pw").select();
+    }
+  });
+})();
+</script>
+</body>
+</html>
